@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Editor / IDE
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Shell / temp
+*.bak
+*.tmp
+*~
+
+# Local secrets (must never be committed — even if a contributor drops one in by mistake)
+secrets.env
+.env
+.env.local
