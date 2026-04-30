@@ -182,6 +182,11 @@ fi
 if [[ -f package.json ]] && command -v npm >/dev/null; then
     run_quiet "npm install" npm install --no-audit --no-fund --silent \
         || die "npm install failed (see output above)"
+    # Build frontend assets if the project defines a `build` script.
+    if grep -qE '"build"[[:space:]]*:' package.json; then
+        run_quiet "npm run build" npm run build \
+            || die "npm run build failed (see output above)"
+    fi
 fi
 
 section "Laravel"
