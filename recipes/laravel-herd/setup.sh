@@ -23,11 +23,9 @@ set -euo pipefail
 # shellcheck disable=SC1090
 [[ -f "$HOME/.sessionx/secrets.env" ]] && source "$HOME/.sessionx/secrets.env"
 
+SX_TAG="sessionx/laravel-herd"
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "$0")/../.." && pwd)/lib/env.sh"
-
-log() { printf '[sessionx/laravel-herd] %s\n' "$*"; }
-die() { printf '[sessionx/laravel-herd] ERROR: %s\n' "$*" >&2; exit 1; }
 
 : "${SX_WORKTREE_PATH:?missing}"
 : "${SX_PROJECT_ROOT:?missing}"
@@ -70,9 +68,11 @@ MAIN_APP="$SX_PROJECT_ROOT/$LARAVEL_SUBDIR"
 [[ -f "$WT_APP/artisan" ]] || die "no artisan at $WT_APP"
 [[ -f "$MAIN_APP/.env" ]] || die "no .env at $MAIN_APP — cannot derive worktree env"
 
+section "Provisioning $SX_HANDLE"
+
 READY_MARKER="$WT_APP/.worktree-ready"
 if [[ -f "$READY_MARKER" ]]; then
-    log "already provisioned ($(cat "$READY_MARKER")) — skipping"
+    info "already provisioned ($(cat "$READY_MARKER")) — skipping"
     exit 0
 fi
 
@@ -106,22 +106,23 @@ NEW_APP_URL="${SCHEME}://${NEW_HOST}"
 DB_SUFFIX="$(printf '%s' "$BRANCH_SLUG" | tr '-' '_')"
 NEW_DB="${MAIN_DB_DATABASE}_${DB_SUFFIX}"
 
-log "branch=$SX_BRANCH_NAME slug=$BRANCH_SLUG"
-log "url=$NEW_APP_URL"
-log "db=$NEW_DB (driver=$DB_CONNECTION)"
+info "branch  $SX_BRANCH_NAME  →  $BRANCH_SLUG"
+info "url     $NEW_APP_URL"
+info "db      $NEW_DB  (driver=$DB_CONNECTION)"
 
 # --- pick a free Vite port ---------------------------------------------------
+# Bash 3 (macOS default) lacks `declare -A`, so we use a space-padded string
+# and substring matching to track ports already claimed by sibling worktrees.
 pick_vite_port() {
-    local p used
-    declare -A taken=()
+    local p used taken=" "
     if [[ -d "$SX_PROJECT_ROOT/.worktrees" ]]; then
         while IFS= read -r envfile; do
-            used="$(get_env VITE_PORT "$envfile" || true)"
-            [[ -n "$used" ]] && taken[$used]=1
+            used="$(get_env VITE_PORT "$envfile")"
+            [[ -n "$used" ]] && taken="$taken$used "
         done < <(find "$SX_PROJECT_ROOT/.worktrees" -maxdepth 4 -name .env 2>/dev/null)
     fi
     for ((p=VITE_PORT_MIN; p<=VITE_PORT_MAX; p++)); do
-        [[ -n "${taken[$p]:-}" ]] && continue
+        [[ "$taken" == *" $p "* ]] && continue
         if ! lsof -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then
             echo "$p"
             return
@@ -130,12 +131,13 @@ pick_vite_port() {
     die "no free Vite port in $VITE_PORT_MIN-$VITE_PORT_MAX"
 }
 VITE_PORT="$(pick_vite_port)"
-log "vite_port=$VITE_PORT"
+info "vite    port $VITE_PORT"
 
-# --- ensure .env exists in worktree (sessionx files.copy may have done it) ---
+section "Worktree env"
+
 if [[ ! -f "$WT_APP/.env" ]]; then
     cp "$MAIN_APP/.env" "$WT_APP/.env"
-    log "copied .env from main"
+    ok "copied .env from main"
 fi
 
 # --- rewrite worktree .env ---------------------------------------------------
@@ -145,6 +147,7 @@ set_env DB_DATABASE "$NEW_DB" "$WT_APP/.env"
 set_env VITE_PORT "$VITE_PORT" "$WT_APP/.env"
 set_env SESSION_DOMAIN "$NEW_HOST" "$WT_APP/.env"
 set_env SESSION_SECURE_COOKIE "$([[ "$SCHEME" == "https" ]] && echo true || echo false)" "$WT_APP/.env"
+ok "rewrote .env (APP_URL, DB_DATABASE, VITE_PORT, SESSION_*)"
 
 # append to SANCTUM_STATEFUL_DOMAINS if present
 if grep -qE '^SANCTUM_STATEFUL_DOMAINS=' "$WT_APP/.env"; then
@@ -154,39 +157,44 @@ if grep -qE '^SANCTUM_STATEFUL_DOMAINS=' "$WT_APP/.env"; then
     fi
 fi
 
-# --- CoW copy vendor + node_modules ------------------------------------------
+section "Dependencies"
+
 cow_copy() {
-    local src="$1" dst="$2"
-    [[ -d "$src" ]] || { log "skip CoW: $src missing"; return; }
-    [[ -e "$dst" ]] && { log "skip CoW: $dst exists"; return; }
+    local src="$1" dst="$2" base
+    base="$(basename "$src")"
+    [[ -d "$src" ]] || { info "skip CoW: $base missing in main"; return; }
+    [[ -e "$dst" ]] && { info "skip CoW: $base already in worktree"; return; }
     if [[ "$(uname)" == "Darwin" ]]; then
         cp -cR "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
     else
         cp --reflink=auto -R "$src" "$dst"
     fi
-    log "CoW copied $(basename "$src")"
+    ok "CoW copied $base"
 }
 cow_copy "$MAIN_APP/vendor" "$WT_APP/vendor"
 cow_copy "$MAIN_APP/node_modules" "$WT_APP/node_modules"
 
-# --- composer + npm install (refresh autoload / lockfile) --------------------
 cd "$WT_APP"
 if command -v composer >/dev/null; then
-    composer install --no-interaction --prefer-dist --no-progress 2>&1 | tail -n5 || die "composer install failed"
+    run_quiet "composer install" composer install --no-interaction --prefer-dist --no-progress \
+        || die "composer install failed (see output above)"
 fi
 if [[ -f package.json ]] && command -v npm >/dev/null; then
-    npm install --no-audit --no-fund --silent 2>&1 | tail -n5 || die "npm install failed"
+    run_quiet "npm install" npm install --no-audit --no-fund --silent \
+        || die "npm install failed (see output above)"
 fi
 
-# --- key:generate + storage:link ---------------------------------------------
-APP_KEY_VAL="$(get_env APP_KEY "$WT_APP/.env" || true)"
+section "Laravel"
+
+APP_KEY_VAL="$(get_env APP_KEY "$WT_APP/.env")"
 if [[ -z "$APP_KEY_VAL" || "$APP_KEY_VAL" == "base64:" ]]; then
     php artisan key:generate --force >/dev/null
-    log "generated APP_KEY"
+    ok "generated APP_KEY"
 fi
-php artisan storage:link >/dev/null 2>&1 || true
+php artisan storage:link >/dev/null 2>&1 && ok "storage:link" || info "storage:link skipped"
 
-# --- create database ---------------------------------------------------------
+section "Database"
+
 case "$DB_CONNECTION" in
     mysql|mariadb)
         if ! command -v mysql >/dev/null; then
@@ -197,21 +205,21 @@ case "$DB_CONNECTION" in
         MYSQL_ARGS=(-h "${DB_HOST:-127.0.0.1}" -P "${DB_PORT:-3306}" -u "$ADMIN_USER")
         [[ -n "$ADMIN_PASS" ]] && MYSQL_ARGS+=(-p"$ADMIN_PASS")
         mysql "${MYSQL_ARGS[@]}" -e "CREATE DATABASE IF NOT EXISTS \`$NEW_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" \
-            && log "created mysql db $NEW_DB (admin=$ADMIN_USER)" \
+            && ok "created mysql db $NEW_DB (admin=$ADMIN_USER)" \
             || die "failed to create mysql db $NEW_DB — set SX_DB_ADMIN_USER/SX_DB_ADMIN_PASSWORD in ~/.sessionx/secrets.env"
         # Grant only to existing host patterns of the app user (avoid auto-create)
         if [[ -n "${DB_USERNAME:-}" && "$DB_USERNAME" != "$ADMIN_USER" ]]; then
             HOSTS="$(mysql "${MYSQL_ARGS[@]}" -N -B -e \
                 "SELECT Host FROM mysql.user WHERE User='${DB_USERNAME}';" 2>/dev/null || true)"
             if [[ -z "$HOSTS" ]]; then
-                log "WARN: user '$DB_USERNAME' not found in mysql.user — skipping grant"
+                warn "user '$DB_USERNAME' not found in mysql.user — skipping grant"
             else
                 while IFS= read -r h; do
                     [[ -z "$h" ]] && continue
                     mysql "${MYSQL_ARGS[@]}" -e \
                         "GRANT ALL PRIVILEGES ON \`$NEW_DB\`.* TO '${DB_USERNAME}'@'${h}';" \
-                        && log "granted ${DB_USERNAME}@${h} on $NEW_DB" \
-                        || log "WARN: grant ${DB_USERNAME}@${h} failed"
+                        && ok "granted ${DB_USERNAME}@${h} on $NEW_DB" \
+                        || warn "grant ${DB_USERNAME}@${h} failed"
                 done <<< "$HOSTS"
                 mysql "${MYSQL_ARGS[@]}" -e "FLUSH PRIVILEGES;" >/dev/null 2>&1 || true
             fi
@@ -222,40 +230,44 @@ case "$DB_CONNECTION" in
         PGPASSWORD="${DB_PASSWORD:-}" psql -h "${DB_HOST:-127.0.0.1}" -p "${DB_PORT:-5432}" -U "${DB_USERNAME:-postgres}" -tc \
             "SELECT 1 FROM pg_database WHERE datname='$NEW_DB';" | grep -q 1 \
             || PGPASSWORD="${DB_PASSWORD:-}" createdb -h "${DB_HOST:-127.0.0.1}" -p "${DB_PORT:-5432}" -U "${DB_USERNAME:-postgres}" "$NEW_DB"
-        log "ensured pgsql db $NEW_DB"
+        ok "ensured pgsql db $NEW_DB"
         ;;
     sqlite)
         mkdir -p "$WT_APP/database"
         : > "$WT_APP/database/$NEW_DB.sqlite"
         set_env DB_DATABASE "$WT_APP/database/$NEW_DB.sqlite" "$WT_APP/.env"
-        log "created sqlite file"
+        ok "created sqlite file: database/$NEW_DB.sqlite"
         ;;
     *)
-        log "unknown DB_CONNECTION='$DB_CONNECTION' — skipping db create"
+        warn "unknown DB_CONNECTION='$DB_CONNECTION' — skipping db create"
         ;;
 esac
 
-# --- migrate -----------------------------------------------------------------
 if [[ "$RUN_MIGRATIONS" == "1" ]]; then
     if [[ "$RUN_SEED" == "1" ]]; then
-        php artisan migrate --seed --force
+        run_quiet "php artisan migrate --seed" php artisan migrate --seed --force \
+            || die "migrate --seed failed (see output above)"
     else
-        php artisan migrate --force
+        run_quiet "php artisan migrate" php artisan migrate --force \
+            || die "migrate failed (see output above)"
     fi
 fi
 
-# --- herd link + secure ------------------------------------------------------
+section "Herd"
+
 if ! command -v herd >/dev/null; then
     die "herd CLI not found in PATH"
 fi
-( cd "$WT_APP" && herd link "$HERD_LINK" )
-log "herd link → $HERD_LINK"
+( cd "$WT_APP" && herd link "$HERD_LINK" >/dev/null 2>&1 ) && ok "herd link → $HERD_LINK" \
+    || die "herd link $HERD_LINK failed"
 if [[ "$SCHEME" == "https" ]]; then
-    ( cd "$WT_APP" && herd secure "$HERD_LINK" ) || log "herd secure failed (continuing)"
+    ( cd "$WT_APP" && herd secure "$HERD_LINK" >/dev/null 2>&1 ) && ok "herd secure → https://$NEW_HOST" \
+        || warn "herd secure failed (continuing)"
     # Herd may rewrite APP_URL — re-apply
     set_env APP_URL "$NEW_APP_URL" "$WT_APP/.env"
 fi
 
-# --- done --------------------------------------------------------------------
 printf '%s | %s | %s | vite=%s\n' "$(date -u +%FT%TZ)" "$NEW_APP_URL" "$NEW_DB" "$VITE_PORT" > "$READY_MARKER"
-log "ready: $NEW_APP_URL"
+
+section "Ready"
+ok "$NEW_APP_URL"

@@ -20,11 +20,11 @@ set -uo pipefail
 # shellcheck disable=SC1090
 [[ -f "$HOME/.sessionx/secrets.env" ]] && source "$HOME/.sessionx/secrets.env"
 
+SX_TAG="sessionx/laravel-herd"
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "$0")/../.." && pwd)/lib/env.sh"
 
-log() { printf '[sessionx/laravel-herd] %s\n' "$*"; }
-trap 'log "teardown encountered an error on line $LINENO — continuing"' ERR
+trap 'warn "teardown encountered an error on line $LINENO — continuing"' ERR
 
 : "${SX_WORKTREE_PATH:?missing}"
 : "${SX_PROJECT_ROOT:?missing}"
@@ -38,7 +38,7 @@ DROP_DB="${SX_DROP_DB:-1}"
 case "$SX_WORKTREE_PATH" in
     "$SX_PROJECT_ROOT"/*) ;;
     *)
-        log "refusing teardown: $SX_WORKTREE_PATH not under $SX_PROJECT_ROOT — skipping"
+        warn "refusing teardown: $SX_WORKTREE_PATH not under $SX_PROJECT_ROOT — skipping"
         exit 0
         ;;
 esac
@@ -55,13 +55,13 @@ detect_laravel_dir() {
 
 LARAVEL_SUBDIR="$(detect_laravel_dir "$SX_WORKTREE_PATH")"
 if [[ -z "$LARAVEL_SUBDIR" ]]; then
-    log "no Laravel app dir detected — nothing to tear down"
+    info "no Laravel app dir detected — nothing to tear down"
     exit 0
 fi
 WT_APP="$SX_WORKTREE_PATH/$LARAVEL_SUBDIR"
 
 if [[ ! -f "$WT_APP/.env" ]]; then
-    log "no .env in worktree — minimal teardown"
+    info "no .env in worktree — minimal teardown"
     exit 0
 fi
 
@@ -80,7 +80,11 @@ HERD_LINK="${HOST%.test}"
 
 # --- herd unlink -------------------------------------------------------------
 if command -v herd >/dev/null && [[ -n "$HERD_LINK" ]]; then
-    ( cd "$WT_APP" && herd unlink "$HERD_LINK" 2>/dev/null ) || log "herd unlink $HERD_LINK skipped"
+    if ( cd "$WT_APP" && herd unlink "$HERD_LINK" 2>/dev/null ); then
+        ok "herd unlink → $HERD_LINK"
+    else
+        info "herd unlink $HERD_LINK skipped"
+    fi
 fi
 
 # --- kill stray vite ---------------------------------------------------------
@@ -88,7 +92,7 @@ if [[ -n "$VITE_PORT" ]] && command -v lsof >/dev/null; then
     pids="$(lsof -tiTCP:"$VITE_PORT" -sTCP:LISTEN 2>/dev/null || true)"
     if [[ -n "$pids" ]]; then
         kill $pids 2>/dev/null || true
-        log "killed vite on port $VITE_PORT"
+        ok "killed vite on port $VITE_PORT"
     fi
 fi
 
@@ -97,11 +101,11 @@ fi
 # protects against accidentally dropping the main DB if .env was misconfigured.
 HANDLE_SUFFIX="$(printf '%s' "$SX_HANDLE" | tr '-' '_')"
 if [[ "$DROP_DB" != "1" ]]; then
-    log "SX_DROP_DB=0 — keeping db $DB_DATABASE"
+    info "SX_DROP_DB=0 — keeping db $DB_DATABASE"
 elif [[ -z "$DB_DATABASE" ]]; then
     :
 elif [[ "$DB_DATABASE" != *"$HANDLE_SUFFIX"* && "$DB_DATABASE" != *"$SX_HANDLE"* ]]; then
-    log "REFUSING to drop $DB_DATABASE (no handle suffix '$HANDLE_SUFFIX' in name)"
+    warn "REFUSING to drop $DB_DATABASE (no handle suffix '$HANDLE_SUFFIX' in name)"
 else
     case "$DB_CONNECTION" in
         mysql|mariadb)
@@ -111,22 +115,23 @@ else
                 MYSQL_ARGS=(-h "${DB_HOST:-127.0.0.1}" -P "${DB_PORT:-3306}" -u "$ADMIN_USER")
                 [[ -n "$ADMIN_PASS" ]] && MYSQL_ARGS+=(-p"$ADMIN_PASS")
                 mysql "${MYSQL_ARGS[@]}" -e "DROP DATABASE IF EXISTS \`$DB_DATABASE\`;" \
-                    && log "dropped mysql db $DB_DATABASE" \
-                    || log "failed to drop $DB_DATABASE"
+                    && ok "dropped mysql db $DB_DATABASE" \
+                    || warn "failed to drop $DB_DATABASE"
             fi
             ;;
         pgsql|postgres|postgresql)
             if command -v dropdb >/dev/null; then
                 PGPASSWORD="${DB_PASSWORD:-}" dropdb --if-exists \
                     -h "${DB_HOST:-127.0.0.1}" -p "${DB_PORT:-5432}" -U "${DB_USERNAME:-postgres}" "$DB_DATABASE" \
-                    && log "dropped pgsql db $DB_DATABASE"
+                    && ok "dropped pgsql db $DB_DATABASE"
             fi
             ;;
         sqlite)
-            [[ -f "$DB_DATABASE" ]] && rm -f "$DB_DATABASE" && log "removed sqlite $DB_DATABASE"
+            [[ -f "$DB_DATABASE" ]] && rm -f "$DB_DATABASE" && ok "removed sqlite $DB_DATABASE"
             ;;
     esac
 fi
 
-log "teardown complete: $SX_HANDLE"
+section "Teardown complete"
+ok "$SX_HANDLE"
 exit 0

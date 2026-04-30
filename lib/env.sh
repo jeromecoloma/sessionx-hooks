@@ -3,6 +3,59 @@
 # Source from a recipe script as:
 #   source "$(dirname "$0")/../../lib/env.sh"
 
+# --- Pretty logging ----------------------------------------------------------
+# Colors only when stdout is a TTY (pipes/CI stay plain).
+if [[ -t 1 ]]; then
+    SX_C_DIM=$'\033[2m'; SX_C_RESET=$'\033[0m'
+    SX_C_GREEN=$'\033[32m'; SX_C_BLUE=$'\033[34m'
+    SX_C_YELLOW=$'\033[33m'; SX_C_RED=$'\033[31m'; SX_C_BOLD=$'\033[1m'
+else
+    SX_C_DIM=""; SX_C_RESET=""; SX_C_GREEN=""; SX_C_BLUE=""
+    SX_C_YELLOW=""; SX_C_RED=""; SX_C_BOLD=""
+fi
+
+# Recipe scripts can override SX_TAG to customise the bracketed prefix.
+SX_TAG="${SX_TAG:-sessionx}"
+
+_sx_prefix() { printf '%s[%s]%s ' "$SX_C_DIM" "$SX_TAG" "$SX_C_RESET"; }
+
+# Section heading: bold, blank line above.
+section() { printf '\n%s%s%s%s%s\n' "$(_sx_prefix)" "$SX_C_BOLD" "$SX_C_BLUE" "$*" "$SX_C_RESET"; }
+
+# Step in progress.
+step() { printf '%s%s▸%s %s\n' "$(_sx_prefix)" "$SX_C_BLUE" "$SX_C_RESET" "$*"; }
+
+# Step succeeded.
+ok()   { printf '%s%s✓%s %s\n' "$(_sx_prefix)" "$SX_C_GREEN" "$SX_C_RESET" "$*"; }
+
+# Non-fatal warning.
+warn() { printf '%s%s⚠%s %s\n' "$(_sx_prefix)" "$SX_C_YELLOW" "$SX_C_RESET" "$*" >&2; }
+
+# Fatal error + exit.
+die()  { printf '%s%s✗ %s%s\n' "$(_sx_prefix)" "$SX_C_RED" "$*" "$SX_C_RESET" >&2; exit 1; }
+
+# Plain dim info line.
+info() { printf '%s%s%s%s\n' "$(_sx_prefix)" "$SX_C_DIM" "$*" "$SX_C_RESET"; }
+
+# Run a command quietly: capture output, emit only on failure.
+# Usage: run_quiet "label" cmd args...
+run_quiet() {
+    local label="$1"; shift
+    local tmp; tmp="$(mktemp)"
+    if "$@" >"$tmp" 2>&1; then
+        ok "$label"
+        rm -f "$tmp"
+    else
+        local rc=$?
+        printf '%s%s✗%s %s (exit=%d)\n' "$(_sx_prefix)" "$SX_C_RED" "$SX_C_RESET" "$label" "$rc" >&2
+        printf '%s\n' "--- output ---" >&2
+        cat "$tmp" >&2
+        printf '%s\n' "--- end ---" >&2
+        rm -f "$tmp"
+        return "$rc"
+    fi
+}
+
 # Read a key=value line from a dotenv file. Strips matching surrounding
 # quotes. Returns empty string if missing. Always exits 0 — safe under
 # `set -euo pipefail` even when the key is absent.
