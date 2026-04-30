@@ -1,5 +1,11 @@
+# Local agent / scratch dirs
+.claude/
+.tbt-agentic/
+_scripts/
+
 # macOS
 .DS_Store
+
 
 # Editor / IDE
 *.swp
