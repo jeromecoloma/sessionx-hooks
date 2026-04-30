@@ -8,6 +8,7 @@ recipes:
   - id: laravel-herd
     description: "Laravel + Herd worktree provisioner: per-branch DB, Herd link, Vite port, .env rewrite."
     stack: php
+    requires_worktree: true
     post_create: recipes/laravel-herd/setup.sh
     pre_remove:  recipes/laravel-herd/teardown.sh
     required_env:

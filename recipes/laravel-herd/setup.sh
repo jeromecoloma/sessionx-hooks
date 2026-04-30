@@ -27,9 +27,15 @@ SX_TAG="sessionx/laravel-herd"
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "$0")/../.." && pwd)/lib/env.sh"
 
-: "${SX_WORKTREE_PATH:?missing}"
 : "${SX_PROJECT_ROOT:?missing}"
 : "${SX_HANDLE:?missing}"
+
+# This recipe is fundamentally a *worktree* provisioner: it derives a
+# per-branch hostname, DB name, and Vite port from the worktree's branch.
+# Without SX_WORKTREE_PATH there is no worktree → bail with a clear message.
+if [[ -z "${SX_WORKTREE_PATH:-}" ]]; then
+    die "this recipe requires worktree mode. Enable it in .sessionx.yaml (worktree_dir: .worktrees) or remove the post_create hook."
+fi
 
 # SX_BRANCH_NAME may be missing in non-worktree calls — derive from git or fall back.
 if [[ -z "${SX_BRANCH_NAME:-}" ]]; then
