@@ -1,0 +1,24 @@
+# sessionx-hooks recipe manifest
+# Consumed by `sessionx hooks list` / `install` / `info`.
+
+schema_version: 1
+sessionx_min_version: "0.1.0"
+
+recipes:
+  - id: laravel-herd
+    description: "Laravel + Herd worktree provisioner: per-branch DB, Herd link, Vite port, .env rewrite."
+    stack: php
+    post_create: recipes/laravel-herd/setup.sh
+    pre_remove:  recipes/laravel-herd/teardown.sh
+    required_env:
+      - SX_LARAVEL_DIR
+    optional_env:
+      - SX_VITE_PORT_MIN
+      - SX_VITE_PORT_MAX
+      - SX_RUN_MIGRATIONS
+      - SX_RUN_SEED
+      - SX_DROP_DB
+    secrets:
+      - SX_DB_ADMIN_USER
+      - SX_DB_ADMIN_PASSWORD
+    requires_bins: [git, php, composer, npm, herd]
