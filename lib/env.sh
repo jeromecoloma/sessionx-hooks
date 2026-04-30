@@ -4,14 +4,29 @@
 #   source "$(dirname "$0")/../../lib/env.sh"
 
 # Read a key=value line from a dotenv file. Strips matching surrounding
-# quotes. Returns empty string if missing.
+# quotes. Returns empty string if missing. Always exits 0 — safe under
+# `set -euo pipefail` even when the key is absent.
 get_env() {
     local key="$1" file="$2"
-    [[ -f "$file" ]] || { echo ""; return; }
-    grep -E "^${key}=" "$file" 2>/dev/null \
-        | tail -n1 \
-        | cut -d= -f2- \
-        | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'\$//"
+    [[ -f "$file" ]] || { echo ""; return 0; }
+    awk -v k="$key" '
+        BEGIN { val = "" }
+        $0 ~ "^" k "=" {
+            val = $0
+            sub(/^[^=]+=/, "", val)
+            # strip matching surrounding double or single quotes
+            n = length(val)
+            if (n >= 2) {
+                first = substr(val, 1, 1)
+                last  = substr(val, n, 1)
+                if ((first == "\"" && last == "\"") || (first == "'\''" && last == "'\''")) {
+                    val = substr(val, 2, n - 2)
+                }
+            }
+        }
+        END { print val }
+    ' "$file"
+    return 0
 }
 
 # Set or replace a key=value line in a dotenv file. Creates the file
